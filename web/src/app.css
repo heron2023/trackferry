@@ -857,6 +857,17 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
   .scene .words > .ctls > :not(.ctl-play):not(.deck-foot) { grid-column: 1 / -1; }
 }
 
+/* ---- device groups: one playback target made of several speakers ---- */
+.speaker-groups { margin: 0 0 22px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 6px; background: var(--well); }
+.speaker-groups .sub { margin-bottom: 4px; }
+.group-row { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.group-row small { flex: 1; color: var(--ink2); }
+.group-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-top: 12px; }
+.group-form > input { min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--solid); color: var(--ink); }
+.group-picks { display: flex; flex-wrap: wrap; gap: 12px; flex: 1; }
+.group-picks label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink2); font-size: 14px; }
+.group-picks small { color: var(--ink3); }
+
 /* ---- the speakers: one row each; a row opens that speaker's settings ---- */
 .spk-list { display: grid; border-top: 1px solid var(--line); }
 .spk-row > button { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto 10px; align-items: center; gap: 18px; width: 100%; min-height: 84px; padding: 14px 6px; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; text-align: left; cursor: pointer; transition: background .2s; }

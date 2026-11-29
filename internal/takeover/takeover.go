@@ -30,6 +30,7 @@ import (
 	"trackferry/internal/live"
 	"trackferry/internal/logx"
 	"trackferry/internal/store"
+	"trackferry/internal/stream"
 	"trackferry/internal/xiaomi"
 )
 
@@ -53,6 +54,9 @@ type Track struct {
 	Lost      func() bool     // the speaker hung up before it had everything; optional
 	// Resume prepares the same song from a point and says where it really starts; optional.
 	Resume func(ctx context.Context, at time.Duration) (Track, time.Duration, error)
+	// Fetches reports who requested the stream and when; optional. A playback group
+	// uses it to log the start skew after the barrier has released.
+	Fetches func() []stream.Fetch
 	// Seekable: its format can be started in the middle.
 	Seekable bool
 }

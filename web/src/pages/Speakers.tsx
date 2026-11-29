@@ -1,9 +1,69 @@
-import { useEffect, useState } from 'react';
-import { api, ApiError, type Account, type Device, type ObserverStatus, type SyncInfo } from '../api';
+import { useCallback, useEffect, useState } from 'react';
+import { api, ApiError, type Account, type Device, type DeviceGroup, type ObserverStatus, type SyncInfo } from '../api';
 import { Notice } from '../components/Notice';
 import { SpeakerRow } from '../components/Speaker';
 import { useBackdrop } from '../stage/Stage';
 import { explainSync, timeAgo } from '../copy';
+
+/** Minimal group editor: create and delete. Re-create a group to change its members. */
+function GroupManager({ devices }: { devices: Device[] }) {
+  const [groups, setGroups] = useState<DeviceGroup[]>([]);
+  const [name, setName] = useState('同步组');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api.groups().then((r) => setGroups(r.groups)).catch((e) => setError((e as ApiError).message));
+  }, []);
+  useEffect(load, [load]);
+
+  const candidates = devices.filter((d) => d.in_account && d.mode === 'takeover');
+  const label = (id: string) => {
+    const d = devices.find((x) => x.device_id === id);
+    return d ? (d.alias || d.name) : id;
+  };
+  const create = async () => {
+    setBusy(true); setError(null);
+    try { await api.createGroup(name.trim(), picked); setName('同步组'); setPicked([]); load(); }
+    catch (e) { setError((e as ApiError).message); }
+    finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await api.deleteGroup(id); load(); }
+    catch (e) { setError((e as ApiError).message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section className="speaker-groups">
+      <h2 className="sub">设备组（同步播放）</h2>
+      <p className="hint">组内任一音箱听到点歌，整组一起放同一首。加入前先把音箱设为「接管」；一台音箱只能在一个组里。</p>
+      {groups.map((g) => (
+        <div className="group-row" key={g.id}>
+          <b>{g.name}</b><small>{g.members.map(label).join(' · ')}</small>
+          <button className="btn btn-quiet btn-small" disabled={busy} onClick={() => void remove(g.id)}>删除</button>
+        </div>
+      ))}
+      <div className="group-form">
+        <input aria-label="设备组名称" value={name} onChange={(e) => setName(e.target.value)} placeholder="组名" />
+        <div className="group-picks">
+          {candidates.map((d) => (
+            <label key={d.device_id}>
+              <input type="checkbox" checked={picked.includes(d.device_id)} onChange={(e) => setPicked(e.target.checked ? [...picked, d.device_id] : picked.filter((x) => x !== d.device_id))} />
+              {d.alias || d.name}
+            </label>
+          ))}
+          {candidates.length < 2 && <small>至少要两台设为「接管」的音箱</small>}
+        </div>
+        <button className="btn btn-small btn-primary" disabled={busy || picked.length < 2 || !name.trim()} onClick={() => void create()}>
+          {busy ? <><span className="spinner spinner-tiny" />处理中…</> : '创建组'}
+        </button>
+      </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
+    </section>
+  );
+}
 
 export function Speakers({ account, devices, onDevices, onRescan }: {
   account: Account;
@@ -80,6 +140,8 @@ export function Speakers({ account, devices, onDevices, onRescan }: {
       {error && <Notice tone="error" title={error} />}
       {obs?.paused === 'off' && <Notice tone="info" title="听歌识别已关闭"><p>说话点歌没反应；从网页、电视、Home Assistant 送歌照常。</p><div className="notice-actions"><a className="btn btn-small" href="#/account">去打开</a></div></Notice>}
       {obs?.paused === 'sleep' && <Notice tone="info" title="在睡眠时段"><p>这段时间不读对话记录，说话点歌没反应；从网页送歌照常。</p></Notice>}
+
+      <GroupManager devices={present} />
 
       {present.length > 0 ? (
         <ul className="spk-list">{present.map(row)}</ul>

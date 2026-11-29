@@ -44,6 +44,15 @@ export interface HereListed { id: number; title: string; artist: string; album?:
 
 export type Mode = 'off' | 'observe' | 'takeover';
 
+/** Speakers driven together as one playback target. */
+export interface DeviceGroup {
+  id: string;
+  name: string;
+  members: string[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Device {
   device_id: string;
   name: string;
@@ -520,6 +529,9 @@ export const api = {
   playlist: (guid: string) => request<{ name: string; tracks: Track[]; total: number }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
   searchOnline: (q: string) => request<{ songs: OnlineSong[]; sources: OnlineOutcome[] }>('GET', `/api/library/online?q=${encodeURIComponent(q)}`),
   setMode: (id: string, mode: Mode) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { mode }),
+  groups: (signal?: AbortSignal) => request<{ groups: DeviceGroup[] }>('GET', '/api/groups', undefined, signal),
+  createGroup: (name: string, members: string[]) => request<DeviceGroup>('POST', '/api/groups', { name, members }),
+  deleteGroup: (id: string) => request<{ deleted: boolean }>('DELETE', `/api/groups/${encodeURIComponent(id)}`),
 };
 
 export function captchaURL(rev: number) {

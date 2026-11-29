@@ -32,6 +32,7 @@ import (
 	"trackferry/internal/config"
 	"trackferry/internal/feiniu"
 	"trackferry/internal/fscheck"
+	"trackferry/internal/groups"
 	"trackferry/internal/home"
 	"trackferry/internal/intent"
 	"trackferry/internal/library"
@@ -382,13 +383,41 @@ func serve() error {
 		}
 		return d.Name
 	}
-	dispatcher := &takeover.Dispatcher{Live: hub, Name: speakerName, Engine: engine, Store: st, Router: router, Streams: streams, Log: log,
+	// A group is one playback target. Wrap only the dispatcher's engine: the management
+	// API keeps the real engine for per-speaker buttons and status reads.
+	groupEngine := &groups.Engine{
+		Inner:  engine,
+		Groups: st,
+		Live:   hub,
+		Hardware: func(id string) string {
+			if d, err := st.Device(context.Background(), id); err == nil {
+				return d.Hardware
+			}
+			return ""
+		},
+		Name: speakerName,
+		Mode: func(id string) string {
+			if d, err := st.Device(context.Background(), id); err == nil {
+				return d.Mode
+			}
+			return ""
+		},
+		Log: log,
+	}
+	dispatcher := &takeover.Dispatcher{Live: hub, Name: speakerName, Engine: groupEngine, Groups: st, Store: st, Router: router, Streams: streams, Log: log,
 		MP3: func(id string) bool {
 			if streams.MP3 == nil {
 				return false
 			}
 			d, err := st.Device(context.Background(), id)
 			return err == nil && d.MP3
+		},
+		Mode: func(id string) string {
+			d, err := st.Device(context.Background(), id)
+			if err != nil {
+				return ""
+			}
+			return d.Mode
 		},
 		Allowed: func(id string) bool {
 			name := speakerName(id)

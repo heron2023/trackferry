@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestToneIsServedAndFetchRecorded(t *testing.T) {
@@ -97,5 +98,64 @@ func TestFileStaysInsideMusicDir(t *testing.T) {
 func TestNoBaseURL(t *testing.T) {
 	if _, err := New("", t.TempDir()).Tone(); err != ErrNoBaseURL {
 		t.Fatal(err)
+	}
+}
+
+func TestGroupBarrierHoldsUntilEverySpeakerFetches(t *testing.T) {
+	s := New("http://nas", t.TempDir())
+	h, err := s.Tone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Gate(2, 3*time.Second)
+	path := strings.TrimPrefix(h.URL, "http://nas")
+	first := httptest.NewRequest(http.MethodGet, path, nil)
+	first.RemoteAddr = "192.168.1.10:1234"
+	second := httptest.NewRequest(http.MethodGet, path, nil)
+	second.RemoteAddr = "192.168.1.11:5678"
+	done1, done2 := make(chan struct{}), make(chan struct{})
+	go func() { s.ServeHTTP(httptest.NewRecorder(), first); close(done1) }()
+	select {
+	case <-done1:
+		t.Fatal("a gated stream was served before the second speaker arrived")
+	case <-time.After(60 * time.Millisecond):
+	}
+	select {
+	case <-h.Fetched():
+	default:
+		t.Fatal("fetch must be recorded at once, even while gated")
+	}
+	go func() { s.ServeHTTP(httptest.NewRecorder(), second); close(done2) }()
+	for _, ch := range []<-chan struct{}{done1, done2} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("barrier did not release both speakers")
+		}
+	}
+	if !h.Gated() {
+		t.Fatal("gate state lost")
+	}
+	f := h.Fetches()
+	if len(f) < 2 || f[0].Remote != "192.168.1.10" || f[1].Remote != "192.168.1.11" {
+		t.Fatalf("fetches = %+v", f)
+	}
+}
+
+func TestGroupBarrierTimesOutForMissingSpeaker(t *testing.T) {
+	s := New("http://nas", t.TempDir())
+	h, err := s.Tone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Gate(3, 50*time.Millisecond)
+	req := httptest.NewRequest(http.MethodGet, strings.TrimPrefix(h.URL, "http://nas"), nil)
+	req.RemoteAddr = "192.168.1.10:1234"
+	done := make(chan struct{})
+	go func() { s.ServeHTTP(httptest.NewRecorder(), req); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a missing member held the stream forever")
 	}
 }

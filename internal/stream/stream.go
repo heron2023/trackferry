@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,11 +52,19 @@ type Handle struct {
 	fetched   chan struct{}
 	restarted chan struct{}
 
-	mu     sync.Mutex
-	first  Fetch
-	count  int
-	served Served
-	watch  func(Served)
+	mu      sync.Mutex
+	first   Fetch
+	fetches []Fetch // every request, capped; lets a group report its start skew
+	count   int
+	served  Served
+	watch   func(Served)
+
+	// A group barrier: hold the first bytes until every expected speaker has asked
+	// for the stream. This lines up the start of delivery, not the speaker's DAC.
+	gateN    int
+	gateSeen map[string]bool
+	gate     chan struct{}
+	gateOpen bool
 }
 
 // Served is how much of a stream the speaker took so far.
@@ -136,6 +145,63 @@ func (h *Handle) First() (Fetch, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.first, h.count
+}
+
+// Fetches returns a snapshot of the requests so far. A playback group uses it to
+// report how far apart the speakers started pulling the same stream.
+func (h *Handle) Fetches() []Fetch {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.fetches)
+}
+
+// Gate holds the stream until peers speakers have requested it, or timeout passes.
+// It must be set before the speakers fetch the URL. One speaker is never held.
+func (h *Handle) Gate(peers int, timeout time.Duration) {
+	if peers < 2 || timeout <= 0 {
+		return
+	}
+	h.mu.Lock()
+	if h.gateN > 0 {
+		h.mu.Unlock()
+		return
+	}
+	h.gateN = peers
+	h.gateSeen = map[string]bool{}
+	h.gate = make(chan struct{})
+	h.mu.Unlock()
+	time.AfterFunc(timeout, func() {
+		h.mu.Lock()
+		h.openGate()
+		h.mu.Unlock()
+	})
+}
+
+// Gated reports whether a group barrier was set on this stream.
+func (h *Handle) Gated() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gateN > 0
+}
+
+func (h *Handle) openGate() {
+	if !h.gateOpen {
+		h.gateOpen = true
+		close(h.gate)
+	}
+}
+
+// gateWait records one peer and returns the channel a request must wait on. The
+// caller must hold h.mu.
+func (h *Handle) gateWait(r *http.Request) <-chan struct{} {
+	if h.gateN < 2 || h.gateOpen {
+		return nil
+	}
+	h.gateSeen[remoteIP(r)] = true
+	if len(h.gateSeen) >= h.gateN {
+		h.openGate()
+	}
+	return h.gate
 }
 
 type item struct {
@@ -422,7 +488,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 	}
 	h.count++
 	n, since := h.count, now.Sub(h.first.At)
+	h.fetches = append(h.fetches, Fetch{At: now, Remote: remoteIP(r), Range: rng})
+	if len(h.fetches) > 64 {
+		h.fetches = h.fetches[len(h.fetches)-64:]
+	}
+	wait := h.gateWait(r)
 	h.mu.Unlock()
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if s.Log != nil && !it.here {
 		s.Log.Info("音频　音箱来取", "音频", h.Label, "第几次", n, "投放后ms", since.Milliseconds(), "方式", r.Method, "范围", rng, "来自", remoteIP(r))
 	}

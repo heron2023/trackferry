@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -10,6 +11,26 @@ import (
 	"trackferry/internal/takeover"
 	"trackferry/internal/xiaomi"
 )
+
+// groupPeers returns the other speakers of a device's group that should follow a button
+// press from the management page. A device belongs to at most one group.
+func (s *Server) groupPeers(ctx context.Context, deviceID string) []store.Device {
+	g, ok := s.Store.GroupOf(ctx, deviceID)
+	if !ok || len(g.Members) < 2 {
+		return nil
+	}
+	var peers []store.Device
+	for _, id := range g.Members {
+		if id == deviceID {
+			continue
+		}
+		d, err := s.Store.Device(ctx, id)
+		if err == nil && d.InAccount && d.Mode != store.ModeOff {
+			peers = append(peers, d)
+		}
+	}
+	return peers
+}
 
 // control presses a speaker's buttons.
 func (s *Server) control(w http.ResponseWriter, r *http.Request) {
@@ -114,6 +135,28 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusBadGateway, "not_done", takeover.Describe(err))
 		return
+	}
+	// The same button on a grouped speaker reaches every member. Next/previous already
+	// fan out through the grouped engine when the queue advances.
+	for _, peer := range s.groupPeers(r.Context(), d.DeviceID) {
+		var peerErr error
+		switch req.Action {
+		case takeover.ControlVolume:
+			peerErr = s.Engine.SetVolume(r.Context(), peer.DeviceID, *req.Volume)
+		case takeover.ControlMode:
+			if s.Dispatcher != nil {
+				peerErr = s.Dispatcher.SetPlayMode(r.Context(), peer.DeviceID, req.Mode)
+			}
+		case takeover.ControlWake:
+			if peerErr = s.Xiaomi.Wake(r.Context(), peer.Hardware, peer.MiotDID); peerErr == nil {
+				s.Engine.Woke(peer.DeviceID)
+			}
+		case takeover.ControlPlay, takeover.ControlPause, takeover.ControlStop:
+			peerErr = s.Engine.Press(r.Context(), peer.DeviceID, req.Action)
+		}
+		if peerErr != nil {
+			s.Log.Warn("设备组　有音箱没有照做", "音箱", firstNonEmpty(peer.Alias, peer.Name), "操作", req.Action, "原因", takeover.Describe(peerErr))
+		}
 	}
 	s.Home.Look(d.DeviceID)
 	w.WriteHeader(http.StatusNoContent)

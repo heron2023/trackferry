@@ -23,6 +23,11 @@ type Decider interface {
 	Decide(ctx context.Context, in intent.Intent, query string) *routing.Route
 }
 
+// GroupResolver finds the playback group a speaker belongs to. *store.Store implements it.
+type GroupResolver interface {
+	GroupOf(ctx context.Context, deviceID string) (store.Group, bool)
+}
+
 // Streams prepares audio for speakers (stream.Server).
 type Streams interface {
 	Song(rel, label string, d time.Duration) (*stream.Handle, error)
@@ -66,10 +71,16 @@ type Dispatcher struct {
 	Name func(deviceID string) string
 	// MP3 is whether lossless songs reach this speaker converted to MP3; optional.
 	MP3 func(deviceID string) bool
+	// Groups lets one spoken command drive every speaker of a group; optional.
+	Groups GroupResolver
+	// Mode reports a speaker's current takeover mode, so a group barrier does not
+	// wait for a member that has since been switched to observe/off; optional.
+	Mode func(deviceID string) string
 
-	mu   sync.Mutex
-	gens map[string]*generation
-	last map[string]lastSong
+	mu        sync.Mutex
+	groupSeen map[string]time.Time
+	gens      map[string]*generation
+	last      map[string]lastSong
 
 	queues     map[string]*queue
 	wished     int64    // names wishes
@@ -237,11 +248,42 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 		return Track{}, false, err
 	}
 	Follow(h, tr)
+	// A group shares this stream, so hold the first bytes until every member that is
+	// still allowed to play has asked for it. One speaker, or no group, is never held.
+	d.gate(h, dev)
 	// No Duration: a song the user paused must not be cut off by the clock. Its end is the
 	// speaker asking for the first byte again.
 	return Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(),
-		Length: length, Lost: h.Lost, Resume: Resumer(h, tr), Seekable: h.Seekable()}, true, nil
+		Length: length, Lost: h.Lost, Resume: Resumer(h, tr), Seekable: h.Seekable(),
+		Fetches: h.Fetches}, true, nil
 }
+
+// gate arms the stream barrier for a group. A member that is offline cannot hold the
+// rest of the group forever; a speaker not in a group is never held at all.
+func (d *Dispatcher) gate(h *stream.Handle, dev string) {
+	if d.Groups == nil || h == nil {
+		return
+	}
+	g, ok := d.Groups.GroupOf(context.Background(), dev)
+	if !ok || len(g.Members) < 2 {
+		return
+	}
+	peers := 0
+	for _, id := range g.Members {
+		mode := ""
+		if d.Mode != nil {
+			mode = d.Mode(id)
+		}
+		if mode == "" || mode == store.ModeTakeover {
+			peers++
+		}
+	}
+	h.Gate(peers, groupSyncTimeout)
+}
+
+// groupSyncTimeout bounds how long one speaker waits for the others of its group. A
+// member that is offline cannot hold the rest of the group forever.
+var groupSyncTimeout = 2500 * time.Millisecond
 
 // mp3Wait is the longest a speaker waits for a conversion before it gets the original file.
 // The conversion goes on and is kept for the next time.
@@ -321,8 +363,47 @@ func (d *Dispatcher) Halt(dev string) {
 	}
 }
 
+// groupDedupe is how long a second speaker of the same group may report the same words
+// before TrackFerry treats it as the command it is already running.
+const groupDedupe = 5 * time.Second
+
+// duplicate reports that another member of the group already brought this command in.
+// Xiaomi records the same sentence on every speaker that heard it; without this the
+// group would start the same song several times.
+func (d *Dispatcher) duplicate(ctx context.Context, c store.Command) bool {
+	if d.Groups == nil {
+		return false
+	}
+	g, ok := d.Groups.GroupOf(ctx, c.DeviceID)
+	if !ok || len(g.Members) < 2 {
+		return false
+	}
+	key := g.ID + "|" + c.Query
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.groupSeen == nil {
+		d.groupSeen = map[string]time.Time{}
+	}
+	now := time.Now()
+	if last := d.groupSeen[key]; now.Sub(last) < groupDedupe {
+		return true
+	}
+	d.groupSeen[key] = now
+	if len(d.groupSeen) > 500 {
+		for k, t := range d.groupSeen {
+			if now.Sub(t) > time.Minute {
+				delete(d.groupSeen, k)
+			}
+		}
+	}
+	return false
+}
+
 // OnCommand is the observer callback.
 func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, mode string) {
+	if d.duplicate(ctx, c) {
+		return
+	}
 	ctx, current, done := d.begin(ctx, c.DeviceID)
 	defer done()
 	bg := context.WithoutCancel(ctx)

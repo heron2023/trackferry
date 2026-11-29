@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package privs lets the container start as root only to hand its own folders to an ordinary
 // identity, which everything else then runs as. A container told to run as some user skips
 // all of it.

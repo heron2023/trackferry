@@ -198,6 +198,10 @@ func (e *Engine) Seek(ctx context.Context, dev string, to time.Duration, runID .
 	}
 }
 
+// Volume reports the volume remembered for a speaker, or 0 when nothing is known yet.
+// Groups use it to start every member at the main speaker's level.
+func (e *Engine) Volume(dev string) int { return e.volume(dev) }
+
 // SetVolume sets the volume. On a speaker that is muted for a moment it is the volume that
 // comes back, so that Xiao AI's answer stays unheard.
 func (e *Engine) SetVolume(ctx context.Context, dev string, volume int) error {
